@@ -8,3 +8,13 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Test / tooling artifacts
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.ruff_cache/
+
+# Claude Code local state / agent worktrees
+.claude/
