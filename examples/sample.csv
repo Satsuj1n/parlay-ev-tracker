@@ -1,0 +1,10 @@
+bet_id,placed_at,stake,event,market,selection,odds,outcome
+1,2026-06-01,10,Fla x Pal,corners,over 9.5,1.80,win
+1,2026-06-01,10,Fla x Pal,goals,over 2.5,1.90,lose
+2,2026-06-02,10,Cor x SPo,cards,over 4.5,2.00,win
+2,2026-06-02,10,Cor x SPo,corners,over 8.5,1.70,win
+2,2026-06-02,10,Cor x SPo,result,home,2.50,lose
+3,2026-06-03,10,Gre x Int,btts,yes,1.85,void
+3,2026-06-03,10,Gre x Int,goals,over 1.5,1.40,win
+4,2026-06-04,10,Bah x Vit,corners,over 10.5,2.20,pending
+4,2026-06-04,10,Bah x Vit,cards,over 5.5,2.10,pending

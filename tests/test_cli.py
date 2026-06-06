@@ -1,0 +1,125 @@
+"""Testes da CLI: format_report (puro) + run() (integracao via arquivo temp)."""
+
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from parlay_ev_tracker.cli import format_report, run
+from parlay_ev_tracker.core.report import build_ev_report
+from parlay_ev_tracker.core.settlement import settle_parlay
+from parlay_ev_tracker.domain.models import Bet, Leg, Outcome, SettledBet
+
+pytestmark = pytest.mark.unit
+
+CSV_HEADER = "bet_id,placed_at,stake,event,market,selection,odds,outcome\n"
+
+
+def _settled(odds, outcomes, stake: float = 10.0) -> SettledBet:
+    legs = tuple(Leg(market="m", selection="s", odds=o) for o in odds)
+    bet = Bet(legs=legs, stake=stake, placed_at=datetime(2026, 6, 5))
+    return SettledBet(bet=bet, result=settle_parlay(bet, list(outcomes)))
+
+
+class TestFormatReport:
+    def test_includes_key_metrics(self) -> None:
+        report = build_ev_report([_settled([2.0, 3.0], [Outcome.WIN, Outcome.WIN])])
+        out = format_report(report, n_pending=2)
+        assert "ROI" in out
+        assert "teorico" in out
+        assert "pendentes: 2" in out
+
+    def test_small_sample_warning_present(self) -> None:
+        report = build_ev_report([_settled([2.0, 3.0], [Outcome.WIN, Outcome.WIN])])
+        assert "Amostra pequena" in format_report(report)
+
+
+class TestRun:
+    def test_runs_on_csv_and_prints_report(self, tmp_path: Path, capsys) -> None:
+        csv = tmp_path / "bets.csv"
+        csv.write_text(
+            CSV_HEADER
+            + "1,2026-06-05,10,Fla x Pal,corners,over,1.8,win\n"
+            + "1,2026-06-05,10,Fla x Pal,goals,btts,1.9,win\n"
+        )
+        code = run([str(csv)])
+        out = capsys.readouterr().out
+        assert code == 0
+        assert "Relatorio de EV" in out
+        assert "ROI" in out
+
+    def test_bankroll_flag_prints_curve(self, tmp_path: Path, capsys) -> None:
+        csv = tmp_path / "bets.csv"
+        csv.write_text(CSV_HEADER + "1,2026-06-05,10,,m,s,2.0,win\n")
+        code = run([str(csv), "--bankroll", "100"])
+        out = capsys.readouterr().out
+        assert code == 0
+        assert "Banca" in out
+
+    def test_all_pending_prints_nothing_settled(self, tmp_path: Path, capsys) -> None:
+        csv = tmp_path / "bets.csv"
+        csv.write_text(CSV_HEADER + "1,2026-06-05,10,,m,s,2.0,pending\n")
+        code = run([str(csv)])
+        out = capsys.readouterr().out
+        assert code == 0
+        assert "Nenhuma combinada liquidada" in out
+
+    def test_missing_file_returns_error_code(self, tmp_path: Path) -> None:
+        assert run([str(tmp_path / "naoexiste.csv")]) == 2
+
+    def test_malformed_csv_returns_error_code(self, tmp_path: Path) -> None:
+        csv = tmp_path / "bad.csv"
+        csv.write_text(CSV_HEADER + "1,2026-06-05,10,,m,s,0.5,win\n")  # odds <= 1.0
+        assert run([str(csv)]) == 2
+
+
+# --- Entrada hostil / fronteira (auditoria adversarial) --------------------
+
+
+def test_truncated_row_returns_exit_code_2(tmp_path: Path, capsys) -> None:
+    # Linha com menos colunas que o header -> erro tratado (exit 2), nao traceback.
+    csv = tmp_path / "trunc.csv"
+    csv.write_text(CSV_HEADER + "1,2026-06-05,10,,m,s,2.0\n")
+    code = run([str(csv)])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "Erro ao ler" in err
+
+
+def test_csv_with_bom_header_parses_successfully(tmp_path: Path, capsys) -> None:
+    # Exports de Excel/Sheets vem com BOM UTF-8; utf-8-sig deve absorve-lo.
+    csv = tmp_path / "bom.csv"
+    csv.write_bytes(
+        b"\xef\xbb\xbf" + (CSV_HEADER + "1,2026-06-05,10,,m,s,2.0,win\n").encode("utf-8")
+    )
+    code = run([str(csv)])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Relatorio de EV" in out
+
+
+def test_negative_margin_returns_exit_code_2(tmp_path: Path, capsys) -> None:
+    csv = tmp_path / "ok.csv"
+    csv.write_text(CSV_HEADER + "1,2026-06-05,10,,m,s,2.0,win\n")
+    code = run([str(csv), "--margin", "-0.5"])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert err != ""
+
+
+def test_nan_margin_does_not_poison_report(tmp_path: Path, capsys) -> None:
+    csv = tmp_path / "ok.csv"
+    csv.write_text(CSV_HEADER + "1,2026-06-05,10,,m,s,2.0,win\n")
+    code = run([str(csv), "--margin", "nan"])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "nan" not in captured.out.lower()
+
+
+def test_nonpositive_bankroll_returns_error_and_stderr(tmp_path: Path, capsys) -> None:
+    csv = tmp_path / "ok.csv"
+    csv.write_text(CSV_HEADER + "1,2026-06-05,10,,m,s,2.0,win\n")
+    code = run([str(csv), "--bankroll", "0"])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "banca" in err.lower()

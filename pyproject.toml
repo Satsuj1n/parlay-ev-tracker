@@ -1,0 +1,41 @@
+[project]
+name = "parlay-ev-tracker"
+version = "0.1.0"
+description = "Paper-trading EV tracker for sports parlays: proves high-multiplier parlays are negative-EV by construction, using your own logged results."
+readme = "README.md"
+authors = [
+    { name = "Felipe Lima", email = "110477475+Satsuj1n@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = []
+
+[project.scripts]
+parlay-ev-tracker = "parlay_ev_tracker:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/parlay_ev_tracker"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+markers = [
+    "unit: testes unitarios puros (sem I/O)",
+    "integration: testes que tocam I/O (db, arquivos)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
