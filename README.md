@@ -45,7 +45,7 @@ bet_id,placed_at,stake,event,market,selection,odds,market_odds,outcome
 ## Desenvolvimento
 
 ```bash
-uv run pytest            # 99 testes
+uv run pytest            # 158 testes
 ruff check src tests
 ```
 

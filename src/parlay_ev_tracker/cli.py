@@ -18,8 +18,6 @@ from parlay_ev_tracker.core.report import (
 from parlay_ev_tracker.core.use_cases import settle_parsed_bets
 from parlay_ev_tracker.gateways.csv_gateway import load_parsed_bets_from_csv
 
-MIN_SAMPLE = 30  # abaixo disso, numeros realizados sao ruido (descritivos, nao inferenciais)
-
 
 def format_report(report: EvReport, n_pending: int = 0) -> str:
     """Formata um EvReport como texto legivel (funcao pura)."""
@@ -46,17 +44,19 @@ def format_report(report: EvReport, n_pending: int = 0) -> str:
         )
     lines += [
         "",
-        f"Prob. implicita media (casa): {report.avg_implied_win_prob * 100:.1f}%   |   "
-        f"taxa de acerto real: {report.hit_rate * 100:.1f}%",
+        f"Prob. implicita media (casa): {report.avg_implied_win_prob * 100:.1f}% por aposta / "
+        f"{report.avg_implied_win_prob_weighted * 100:.1f}% por R$",
+        f"Taxa de acerto real: {report.hit_rate * 100:.1f}%   "
+        f"(em {report.n_decided} decididas; VOID fora)",
         "",
         "* EV teorico nao depende de sorte -- e a prova matematica do EV.",
     ]
     if has_exact:
         lines.append("** exato: margem REAL do mercado (market_odds), nao assumida.")
-    if report.n_bets < MIN_SAMPLE:
+    if not report.is_sample_significant:
         lines.append(
-            f"! Amostra pequena (n={report.n_bets}): numeros realizados sao "
-            "descritivos, nao inferenciais."
+            f"! Amostra pequena (decididas={report.n_decided}): numeros realizados "
+            "sao descritivos, nao inferenciais."
         )
     return "\n".join(lines)
 

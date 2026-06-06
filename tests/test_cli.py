@@ -172,3 +172,30 @@ class TestFormatReportExactDetails:
         ]
         out = format_report(build_ev_report(settled))
         assert "1/2 combinadas" in out
+
+
+def test_warns_on_few_decided_even_with_many_bets() -> None:
+    # muitas combinadas mas poucas DECIDIDAS (resto VOID) -> aviso presente
+    settled = [_settled([2.0], [Outcome.VOID]) for _ in range(35)]
+    settled += [_settled([2.0], [Outcome.WIN]) for _ in range(2)]
+    assert "Amostra pequena" in format_report(build_ev_report(settled))
+
+
+def test_no_warning_when_enough_decided() -> None:
+    settled = [_settled([2.0], [Outcome.WIN]) for _ in range(30)]
+    assert "Amostra pequena" not in format_report(build_ev_report(settled))
+
+
+def test_shows_both_implied_bases() -> None:
+    # TODO #4: implied por aposta (equal) e por R$ (stake-weighted), cada uma com
+    # o VALOR certo na POSICAO certa (swap de posicoes/valor deve quebrar aqui)
+    settled = [
+        _settled([2.0], [Outcome.WIN], stake=100.0),  # implied 0.5
+        _settled([4.0], [Outcome.LOSE], stake=10.0),  # implied 0.25
+    ]
+    report = build_ev_report(settled)
+    out = format_report(report)
+    assert f"{report.avg_implied_win_prob * 100:.1f}% por aposta" in out
+    assert f"{report.avg_implied_win_prob_weighted * 100:.1f}% por R$" in out
+    # valores genuinamente distintos (37.5% vs 47.7%) -- nao e o mesmo numero 2x
+    assert report.avg_implied_win_prob != pytest.approx(report.avg_implied_win_prob_weighted)

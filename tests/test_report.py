@@ -10,7 +10,11 @@ from datetime import datetime
 import pytest
 
 from parlay_ev_tracker.core.ev import exact_theoretical_return_per_unit, overround
-from parlay_ev_tracker.core.report import bankroll_curve, build_ev_report
+from parlay_ev_tracker.core.report import (
+    MIN_DECIDED_FOR_SIGNIFICANCE,
+    bankroll_curve,
+    build_ev_report,
+)
 from parlay_ev_tracker.core.settlement import settle_parlay
 from parlay_ev_tracker.domain.models import Bet, Leg, Outcome, SettledBet
 
@@ -155,7 +159,8 @@ def test_win_lose_void_counters_are_independent() -> None:
     r = build_ev_report(settled)
     assert r.n_bets == 3
     assert (r.n_won, r.n_lost, r.n_void) == (1, 1, 1)
-    assert r.hit_rate == pytest.approx(1 / 3)  # semantica ATUAL: VOID no denominador
+    assert r.n_decided == 2  # WIN + LOSE; VOID fora da base
+    assert r.hit_rate == pytest.approx(1 / 2)  # semantica NOVA: 1 ganha / 2 decididas
     assert r.total_staked == pytest.approx(30.0)
     assert r.total_returned == pytest.approx(70.0)
     assert r.net_profit == pytest.approx(40.0)
@@ -183,20 +188,45 @@ def test_avg_implied_prob_is_mean_across_bets() -> None:
     assert r.avg_implied_win_prob == pytest.approx((1 / 6 + 1 / 4) / 2)
 
 
-def test_void_does_not_count_as_win_but_dilutes_hit_rate() -> None:
-    # Documenta a semantica ATUAL (questionada pela auditoria): o VOID entra
-    # no denominador do hit_rate (dilui) E no numerador do avg_implied (com a
-    # odd apostada cheia). Ambas as metricas incluem o VOID -- trava isso.
+def test_void_excluded_from_hit_rate_and_implied() -> None:
+    # Semantica NOVA (TODO #2): VOID sai do hit_rate E do avg_implied -- so
+    # combinadas DECIDIDAS (WIN/LOSE) contam; n_decided expoe a base real.
     settled = [
-        _settled([2.0, 3.0], [Outcome.WIN, Outcome.WIN], stake=10.0),  # WIN, 1/6
-        _settled([2.0, 2.0], [Outcome.VOID, Outcome.VOID], stake=10.0),  # VOID, 1/4
+        _settled([2.0, 3.0], [Outcome.WIN, Outcome.WIN], stake=10.0),  # WIN decidida, 1/6
+        _settled([2.0, 2.0], [Outcome.VOID, Outcome.VOID], stake=10.0),  # VOID, fora
     ]
     r = build_ev_report(settled)
     assert r.n_bets == 2
     assert r.n_won == 1
     assert r.n_void == 1
-    assert r.hit_rate == pytest.approx(1 / 2)  # VOID dilui o denominador
-    assert r.avg_implied_win_prob == pytest.approx((1 / 6 + 1 / 4) / 2)
+    assert r.n_decided == 1  # so a WIN conta como decidida
+    assert r.hit_rate == pytest.approx(1.0)  # 1 ganha / 1 decidida (VOID fora)
+    assert r.avg_implied_win_prob == pytest.approx(1 / 6)  # so a bet decidida entra
+
+
+def test_n_decided_is_won_plus_lost() -> None:
+    settled = [
+        _settled([2.0], [Outcome.WIN], stake=10.0),
+        _settled([2.0], [Outcome.LOSE], stake=10.0),
+        _settled([2.0], [Outcome.VOID], stake=10.0),
+        _settled([2.0], [Outcome.VOID], stake=10.0),
+    ]
+    r = build_ev_report(settled)
+    assert (r.n_won, r.n_lost, r.n_void) == (1, 1, 2)
+    assert r.n_decided == 2
+    assert r.hit_rate == pytest.approx(1 / 2)
+
+
+def test_all_void_has_zero_decided_and_safe_metrics() -> None:
+    # nenhuma decidida -> sem divisao por zero; hit_rate e implied caem a 0.0
+    settled = [
+        _settled([2.0, 3.0], [Outcome.VOID, Outcome.VOID], stake=10.0),
+        _settled([1.5, 4.0], [Outcome.VOID, Outcome.VOID], stake=25.0),
+    ]
+    r = build_ev_report(settled)
+    assert r.n_decided == 0
+    assert r.hit_rate == pytest.approx(0.0)
+    assert r.avg_implied_win_prob == pytest.approx(0.0)
 
 
 def test_realized_return_per_unit_equals_roi_plus_one() -> None:
@@ -379,3 +409,92 @@ class TestExactTheoreticalReport:
         r = build_ev_report(settled)
         assert r.n_with_market_odds == 1
         assert r.avg_exact_theoretical_return_per_unit is not None
+
+
+# --- TODO #3: significancia de amostra baseada em n_decided -----------------
+
+
+def test_sample_not_significant_below_threshold() -> None:
+    r = build_ev_report([_settled([2.0], [Outcome.WIN]) for _ in range(5)])
+    assert r.n_decided == 5
+    assert r.is_sample_significant is False
+
+
+def test_sample_significant_at_threshold() -> None:
+    settled = [_settled([2.0], [Outcome.WIN]) for _ in range(MIN_DECIDED_FOR_SIGNIFICANCE)]
+    r = build_ev_report(settled)
+    assert r.is_sample_significant is True
+
+
+def test_significance_uses_decided_not_total_bets() -> None:
+    # muitas combinadas, quase todas VOID -> poucas DECIDIDAS -> nao significante
+    settled = [_settled([2.0], [Outcome.VOID]) for _ in range(40)]
+    settled += [_settled([2.0], [Outcome.WIN]) for _ in range(3)]
+    r = build_ev_report(settled)
+    assert r.n_bets == 43
+    assert r.n_decided == 3
+    assert MIN_DECIDED_FOR_SIGNIFICANCE > 3  # premissa do teste
+    assert r.is_sample_significant is False
+
+
+# --- TODO #4: avg_implied_win_prob ponderado por stake ----------------------
+
+
+def test_weighted_implied_differs_from_equal_with_unequal_stakes() -> None:
+    # stakes desiguais -> media ponderada (por R$) != equal-weight (por aposta)
+    settled = [
+        _settled([2.0], [Outcome.WIN], stake=100.0),  # implied 0.5
+        _settled([4.0], [Outcome.WIN], stake=10.0),  # implied 0.25
+    ]
+    r = build_ev_report(settled)
+    equal = (0.5 + 0.25) / 2
+    weighted = (100.0 * 0.5 + 10.0 * 0.25) / 110.0
+    assert r.avg_implied_win_prob == pytest.approx(equal)
+    assert r.avg_implied_win_prob_weighted == pytest.approx(weighted)
+    assert r.avg_implied_win_prob_weighted != pytest.approx(equal)
+
+
+def test_weighted_implied_equals_equal_when_stakes_uniform() -> None:
+    settled = [
+        _settled([2.0], [Outcome.WIN], stake=10.0),
+        _settled([4.0], [Outcome.LOSE], stake=10.0),
+    ]
+    r = build_ev_report(settled)
+    assert r.avg_implied_win_prob_weighted == pytest.approx(r.avg_implied_win_prob)
+
+
+def test_weighted_implied_excludes_void_stake() -> None:
+    # a stake (alta) da VOID nao entra na ponderacao -- so decididas
+    settled = [
+        _settled([2.0], [Outcome.WIN], stake=10.0),  # implied 0.5
+        _settled([4.0], [Outcome.VOID], stake=1000.0),  # fora
+    ]
+    r = build_ev_report(settled)
+    assert r.avg_implied_win_prob_weighted == pytest.approx(0.5)
+
+
+def test_weighted_implied_zero_when_all_void() -> None:
+    settled = [_settled([2.0], [Outcome.VOID], stake=10.0)]
+    r = build_ev_report(settled)
+    assert r.avg_implied_win_prob_weighted == pytest.approx(0.0)
+
+
+def test_weighted_implied_combines_void_and_unequal_decided() -> None:
+    # combina #2 e #4: VOID de stake ALTA nao polui nem numerador nem divisor,
+    # e a ponderacao das 2 decididas desiguais segue correta (divisor = 100+10)
+    settled = [
+        _settled([2.0], [Outcome.WIN], stake=100.0),  # implied 0.5
+        _settled([4.0], [Outcome.LOSE], stake=10.0),  # implied 0.25
+        _settled([3.0], [Outcome.VOID], stake=1000.0),  # fora, apesar do stake alto
+    ]
+    r = build_ev_report(settled)
+    assert r.n_decided == 2
+    assert r.avg_implied_win_prob_weighted == pytest.approx((100 * 0.5 + 10 * 0.25) / 110)
+
+
+def test_significance_boundary_just_below_threshold() -> None:
+    # fronteira estrita do >=: MIN-1 decididas ainda NAO e significante
+    settled = [_settled([2.0], [Outcome.WIN]) for _ in range(MIN_DECIDED_FOR_SIGNIFICANCE - 1)]
+    r = build_ev_report(settled)
+    assert r.n_decided == MIN_DECIDED_FOR_SIGNIFICANCE - 1
+    assert r.is_sample_significant is False

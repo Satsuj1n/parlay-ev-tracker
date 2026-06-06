@@ -1,37 +1,34 @@
-# Design backlog — parlay-ev-tracker
+# Design log — parlay-ev-tracker
 
-Decisões adiadas (auditoria adversarial 2026-06-05). A aritmética do report
-está **correta**; estas são escolhas de produto/honestidade, não bugs.
+Decisões de produto/honestidade (não bugs). Levantadas na auditoria adversarial
+de 2026-06-05 e **resolvidas** em 2026-06-06 — todas implementadas via TDD e
+endurecidas por uma segunda auditoria adversarial.
 
-## 1. EV teórico via overround (a-priori) — ALTO valor
+## 1. EV teórico via overround (a-priori) — ✅ RESOLVIDO
 
-`overround()` já existe em `core/ev.py` mas o report não usa. Adicionar uma
-métrica `theoretical_ev_per_unit` / `avg_house_margin` que prova EV negativo a
-partir da **matemática**, independente do resultado realizado (que precisa de
-amostra enorme pra significar algo).
+EV teórico **exato** implementado: coluna opcional `market_odds` (todas as vias
+do mercado, `|`-separadas) → `overround()` real por perna →
+`exact_theoretical_return_per_unit = 1/∏(1+mᵢ)` no relatório
+(`avg_exact_theoretical_return_per_unit`, `n_with_market_odds`). Cai no fallback
+de margem assumida `1/(1+m)^N` quando o CSV não traz `market_odds`. Guards de
+domínio no `Leg`: a nossa odd precisa ser uma das vias, e o overround do mercado
+≥ 0 (rejeita book impossível / erro de entrada). Ver `core/ev.py`,
+`core/report.py`, `domain/models.py`.
 
-- **Versão exata:** precisa capturar as odds do OUTRO lado de cada mercado
-  (hoje `Leg` só guarda a nossa odd) → extensão de modelo.
-- **Versão simples:** parametrizar por margem assumida por perna (ex.: 5%) e
-  mostrar o overround composto `(1+m)^N` → EV por R$1. Prova "margens compõem".
+## 2. Semântica do VOID nas métricas — ✅ RESOLVIDO
 
-## 2. Semântica do VOID nas métricas
+VOID saiu de `hit_rate` e `avg_implied_win_prob`: ambos agora são sobre
+combinadas **decididas** (WIN+LOSE). Campo `n_decided` exposto; bases alinhadas
+para a comparação casa-vs-realidade. `core/report.py`.
 
-`hit_rate = n_won / n_bets` inclui VOID no denominador (dilui). E
-`avg_implied_win_prob` inclui a bet VOID no numerador. Decidir: excluir VOIDs
-(apostas decididas = WIN+LOSE) e/ou expor `n_decided`. Aritmética correta; é
-honestidade da comparação casa-vs-realidade. Se mudar, atualizar
-`test_void_does_not_count_as_win_but_dilutes_hit_rate` e
-`test_win_lose_void_counters_are_independent`.
+## 3. Sinal de tamanho de amostra — ✅ RESOLVIDO
 
-## 3. Sinal de tamanho de amostra
+Campo `is_sample_significant` (= `n_decided >= MIN_DECIDED_FOR_SIGNIFICANCE`, 30).
+A CLI avisa quando a amostra de **decididas** é pequena (ROI/retorno realizado
+são descritivos, não inferenciais). `core/report.py`, `cli.py`.
 
-`n_bets=1` vencedor → ROI +500% (ruído que contradiz a tese). Flag
-`is_sample_significant` / `n_decided`, ou avisar na CLI que ROI/rrpu com n
-pequeno são descritivos, não inferenciais.
+## 4. Ponderação por stake do avg_implied_win_prob — ✅ RESOLVIDO
 
-## 4. Ponderação por stake do avg_implied_win_prob
-
-`implied` e `hit_rate` são equal-weight (por aposta); `roi`/`rrpu` são
-stake-weighted (por R$). Com stakes desiguais as bases divergem. Considerar
-versão ponderada ou documentar a diferença.
+Adicionado `avg_implied_win_prob_weighted` (ponderado por stake, casa com o ROI
+por R$) **ao lado** do equal-weight (por aposta, casa com `hit_rate`) — duas
+bases honestas, nenhuma perdida. A CLI mostra as duas. `core/report.py`, `cli.py`.

@@ -25,6 +25,7 @@ from parlay_ev_tracker.core.ev import (
 from parlay_ev_tracker.domain.models import BetStatus, SettledBet
 
 DEFAULT_LEG_MARGIN = 0.05  # margem (overround) tipica assumida por perna ~5%
+MIN_DECIDED_FOR_SIGNIFICANCE = 30  # abaixo disso, ROI/retorno realizado sao ruido
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,15 +36,18 @@ class EvReport:
     n_won: int
     n_lost: int
     n_void: int
+    n_decided: int  # n_won + n_lost (combinadas resolvidas; VOID fora)
     total_staked: float
     total_returned: float
     net_profit: float  # total_returned - total_staked
     roi: float  # net_profit / total_staked (lucro por real arriscado)
-    hit_rate: float  # n_won / n_bets (fracao que de fato bateu)
-    avg_implied_win_prob: float  # media de 1/odd_combinada (o que a casa "previu")
+    hit_rate: float  # n_won / n_decided (acerto entre as DECIDIDAS; VOID fora)
+    avg_implied_win_prob: float  # media de 1/odd_combinada nas DECIDIDAS, por APOSTA
+    avg_implied_win_prob_weighted: float  # idem, ponderada por stake (casa com ROI, por R$)
     realized_return_per_unit: float  # total_returned / total_staked (R$ que volta por R$1)
     assumed_leg_margin: float  # margem por perna usada no calculo teorico
     avg_theoretical_return_per_unit: float  # media de 1/(1+m)^N (a-priori, sem sorte)
+    is_sample_significant: bool  # n_decided >= MIN_DECIDED_FOR_SIGNIFICANCE
     # EV teorico EXATO (overround real via market_odds). None quando NENHUMA
     # combinada tem market_odds em todas as pernas. Defaults => nao quebra quem
     # constroi EvReport sem esses campos.
@@ -67,16 +71,34 @@ def build_ev_report(
     n_won = sum(1 for s in settled if s.result.status is BetStatus.WIN)
     n_lost = sum(1 for s in settled if s.result.status is BetStatus.LOSE)
     n_void = sum(1 for s in settled if s.result.status is BetStatus.VOID)
+    n_decided = n_won + n_lost  # VOID nao e decidida: stake devolvida, sai das taxas
 
     total_staked = sum(s.bet.stake for s in settled)
     total_returned = sum(s.result.payout for s in settled)
     net_profit = total_returned - total_staked
 
-    # Prob. implicita de cada combinada = 1 / (produto das odds de TODAS as pernas
-    # como foi apostada). E o que a casa precificou; comparamos com o hit_rate real.
+    # Prob. implicita media = 1 / (produto das odds apostadas), so nas DECIDIDAS --
+    # compara maca-com-maca com o hit_rate (ambos sobre combinadas resolvidas). VOID
+    # devolve stake e nao informa acerto, entao fica de fora. n_decided==0 -> 0.0.
+    decided = [s for s in settled if s.result.status is not BetStatus.VOID]
     avg_implied_win_prob = (
-        sum(implied_probability(combined_odds([leg.odds for leg in s.bet.legs])) for s in settled)
-        / n_bets
+        sum(implied_probability(combined_odds([leg.odds for leg in s.bet.legs])) for s in decided)
+        / n_decided
+        if n_decided
+        else 0.0
+    )
+
+    # Versao ponderada por stake: cada decidida pesa pela propria stake -- casa com
+    # ROI/retorno realizado (por R$). Igual a equal-weight quando stakes uniformes.
+    decided_stake = sum(s.bet.stake for s in decided)
+    avg_implied_win_prob_weighted = (
+        sum(
+            s.bet.stake * implied_probability(combined_odds([leg.odds for leg in s.bet.legs]))
+            for s in decided
+        )
+        / decided_stake
+        if decided_stake
+        else 0.0
     )
 
     # EV teorico a-priori: media do retorno bruto esperado 1/(1+m)^N por combinada.
@@ -111,11 +133,14 @@ def build_ev_report(
         total_returned=total_returned,
         net_profit=net_profit,
         roi=net_profit / total_staked,
-        hit_rate=n_won / n_bets,
+        n_decided=n_decided,
+        hit_rate=n_won / n_decided if n_decided else 0.0,
         avg_implied_win_prob=avg_implied_win_prob,
+        avg_implied_win_prob_weighted=avg_implied_win_prob_weighted,
         realized_return_per_unit=total_returned / total_staked,
         assumed_leg_margin=assumed_leg_margin,
         avg_theoretical_return_per_unit=avg_theoretical_return_per_unit,
+        is_sample_significant=n_decided >= MIN_DECIDED_FOR_SIGNIFICANCE,
         avg_exact_theoretical_return_per_unit=avg_exact_theoretical_return_per_unit,
         n_with_market_odds=n_with_market_odds,
     )
