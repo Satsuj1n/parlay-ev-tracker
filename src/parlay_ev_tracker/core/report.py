@@ -17,7 +17,9 @@ from dataclasses import dataclass
 
 from parlay_ev_tracker.core.ev import (
     combined_odds,
+    exact_theoretical_return_per_unit,
     implied_probability,
+    overround,
     theoretical_return_per_unit,
 )
 from parlay_ev_tracker.domain.models import BetStatus, SettledBet
@@ -42,6 +44,11 @@ class EvReport:
     realized_return_per_unit: float  # total_returned / total_staked (R$ que volta por R$1)
     assumed_leg_margin: float  # margem por perna usada no calculo teorico
     avg_theoretical_return_per_unit: float  # media de 1/(1+m)^N (a-priori, sem sorte)
+    # EV teorico EXATO (overround real via market_odds). None quando NENHUMA
+    # combinada tem market_odds em todas as pernas. Defaults => nao quebra quem
+    # constroi EvReport sem esses campos.
+    avg_exact_theoretical_return_per_unit: float | None = None  # media de 1/prod(1+m_i)
+    n_with_market_odds: int = 0  # combinadas usadas no calculo exato (cobertura total)
 
 
 def build_ev_report(
@@ -79,6 +86,21 @@ def build_ev_report(
         / n_bets
     )
 
+    # EV teorico EXATO: so para combinadas com market_odds em TODAS as pernas.
+    # Cobertura parcial nao da -- nao da pra compor a margem real da combinada
+    # inteira sem o overround de cada perna. Sem nenhuma qualificada -> None.
+    qualifying = [s for s in settled if all(leg.market_odds for leg in s.bet.legs)]
+    n_with_market_odds = len(qualifying)
+    avg_exact_theoretical_return_per_unit: float | None = (
+        sum(
+            exact_theoretical_return_per_unit([overround(leg.market_odds) for leg in s.bet.legs])
+            for s in qualifying
+        )
+        / n_with_market_odds
+        if qualifying
+        else None
+    )
+
     # total_staked > 0 garantido: lista nao-vazia e Bet valida stake > 0.
     return EvReport(
         n_bets=n_bets,
@@ -94,6 +116,8 @@ def build_ev_report(
         realized_return_per_unit=total_returned / total_staked,
         assumed_leg_margin=assumed_leg_margin,
         avg_theoretical_return_per_unit=avg_theoretical_return_per_unit,
+        avg_exact_theoretical_return_per_unit=avg_exact_theoretical_return_per_unit,
+        n_with_market_odds=n_with_market_odds,
     )
 
 

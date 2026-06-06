@@ -123,3 +123,52 @@ def test_nonpositive_bankroll_returns_error_and_stderr(tmp_path: Path, capsys) -
     err = capsys.readouterr().err
     assert code == 2
     assert "banca" in err.lower()
+
+
+# --- EV teorico exato (market_odds) na saida da CLI -------------------------
+
+CSV_HEADER_MO = "bet_id,placed_at,stake,event,market,selection,odds,market_odds,outcome\n"
+
+
+def _settled_mo(legs_data, outcomes, stake: float = 10.0) -> SettledBet:
+    legs = tuple(Leg(market="m", selection="s", odds=o, market_odds=mo) for o, mo in legs_data)
+    bet = Bet(legs=legs, stake=stake, placed_at=datetime(2026, 6, 5))
+    return SettledBet(bet=bet, result=settle_parlay(bet, list(outcomes)))
+
+
+class TestFormatReportExact:
+    def test_shows_exact_line_when_available(self) -> None:
+        settled = [_settled_mo([(1.91, (1.91, 1.91))], [Outcome.WIN])]
+        assert "exato" in format_report(build_ev_report(settled)).lower()
+
+    def test_omits_exact_line_when_unavailable(self) -> None:
+        report = build_ev_report([_settled([2.0, 3.0], [Outcome.WIN, Outcome.WIN])])
+        assert "exato" not in format_report(report).lower()
+
+
+def test_run_with_market_odds_column_shows_exact(tmp_path: Path, capsys) -> None:
+    csv = tmp_path / "bets.csv"
+    csv.write_text(CSV_HEADER_MO + "1,2026-06-05,10,Fla,corners,over,1.91,1.91|1.91,win\n")
+    code = run([str(csv)])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "exato" in out.lower()
+
+
+class TestFormatReportExactDetails:
+    def test_exact_line_shows_value_fraction_and_footer(self) -> None:
+        # asserts fortes: valor formatado, fracao de cobertura e rodape '** exato'
+        report = build_ev_report([_settled_mo([(1.91, (1.91, 1.91))], [Outcome.WIN])])
+        out = format_report(report)
+        assert f"R$ {report.avg_exact_theoretical_return_per_unit:.2f}" in out
+        assert f"{report.n_with_market_odds}/{report.n_bets} combinadas" in out
+        assert "** exato" in out
+
+    def test_partial_coverage_shows_k_of_n_fraction(self) -> None:
+        # 1 combinada com market_odds, outra sem -> fracao "1/2" (k < N)
+        settled = [
+            _settled_mo([(1.91, (1.91, 1.91))], [Outcome.WIN]),
+            _settled([2.0, 3.0], [Outcome.WIN, Outcome.WIN]),
+        ]
+        out = format_report(build_ev_report(settled))
+        assert "1/2 combinadas" in out

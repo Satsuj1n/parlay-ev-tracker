@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from math import isclose, isfinite
 
 
 class Outcome(StrEnum):
@@ -31,16 +32,47 @@ class BetStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Leg:
-    """Uma selecao dentro da combinada (ex: 'mais de 8 escanteios')."""
+    """Uma selecao dentro da combinada (ex: 'mais de 8 escanteios').
+
+    `market_odds` (opcional) sao as odds de TODAS as vias do mercado dessa perna,
+    INCLUINDO a nossa -- usadas so para medir o overround REAL no EV teorico
+    exato. Vazio => o relatorio cai no EV teorico de margem assumida.
+    """
 
     market: str
     selection: str
     odds: float
     event: str = ""  # ex: "Flamengo x Palmeiras"
+    market_odds: tuple[float, ...] = ()  # todas as vias do mercado (>= 2), ou vazio
 
     def __post_init__(self) -> None:
         if self.odds <= 1.0:
             raise ValueError(f"odds decimais devem ser > 1.0, recebido {self.odds}")
+        if self.market_odds:
+            if len(self.market_odds) < 2:
+                raise ValueError(
+                    "market_odds precisa de >= 2 vias (mercado tem >= 2 resultados), "
+                    f"recebido {self.market_odds}"
+                )
+            for o in self.market_odds:
+                # inf > 1.0 e True; nan <= 1.0 e False -> ambos escapam de '> 1.0' so.
+                if not isfinite(o) or o <= 1.0:
+                    raise ValueError(f"market_odds devem ser finitas e > 1.0, recebido {o}")
+            # A nossa odd PRECISA ser uma das vias: so assim as odds se cancelam
+            # na derivacao do EV exato. Sem isso, exact pode anunciar EV positivo.
+            if not any(isclose(o, self.odds, rel_tol=1e-9) for o in self.market_odds):
+                raise ValueError(
+                    f"odds {self.odds} deve ser uma das vias de market_odds "
+                    f"{self.market_odds} (senao o EV exato fica incoerente)"
+                )
+            # Mercado real tem overround >= 0 (vias somam >= 100% implicito).
+            # Soma < 100% => book impossivel / erro de entrada; aceitar imprimiria
+            # EV exato positivo e furaria a tese. Mercado justo (== 100%) e ok.
+            if sum(1.0 / o for o in self.market_odds) < 1.0:
+                raise ValueError(
+                    f"market_odds com overround negativo (vias somam < 100%): "
+                    f"{self.market_odds} -- book impossivel ou erro de entrada"
+                )
 
 
 @dataclass(frozen=True, slots=True)

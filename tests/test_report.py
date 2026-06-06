@@ -9,6 +9,7 @@ from datetime import datetime
 
 import pytest
 
+from parlay_ev_tracker.core.ev import exact_theoretical_return_per_unit, overround
 from parlay_ev_tracker.core.report import bankroll_curve, build_ev_report
 from parlay_ev_tracker.core.settlement import settle_parlay
 from parlay_ev_tracker.domain.models import Bet, Leg, Outcome, SettledBet
@@ -272,3 +273,109 @@ def test_theoretical_return_below_one_proves_negative_ev() -> None:
     settled = [_settled([2.0] * 5, [Outcome.WIN] * 5, stake=10.0)]
     r = build_ev_report(settled, assumed_leg_margin=0.05)
     assert r.avg_theoretical_return_per_unit < 1.0
+
+
+# --- EV teorico EXATO (overround real por perna, via market_odds) -----------
+
+
+def _settled_mo(
+    legs_data: Sequence[tuple[float, tuple[float, ...]]],
+    outcomes: Sequence[Outcome],
+    stake: float = 10.0,
+) -> SettledBet:
+    """Como _settled, mas cada perna leva (odds, market_odds) -- liquida real."""
+    legs = tuple(Leg(market="m", selection="s", odds=o, market_odds=mo) for o, mo in legs_data)
+    bet = Bet(legs=legs, stake=stake, placed_at=datetime(2026, 6, 5))
+    return SettledBet(bet=bet, result=settle_parlay(bet, list(outcomes)))
+
+
+class TestExactTheoreticalReport:
+    def test_none_when_no_market_odds(self) -> None:
+        # CSV antigo (sem market_odds): metrica exata indisponivel, nao quebra
+        settled = [_settled([2.0, 3.0], [Outcome.WIN, Outcome.WIN])]
+        r = build_ev_report(settled)
+        assert r.avg_exact_theoretical_return_per_unit is None
+        assert r.n_with_market_odds == 0
+
+    def test_computes_exact_when_all_legs_have_market_odds(self) -> None:
+        settled = [
+            _settled_mo(
+                [(1.91, (1.91, 1.91)), (1.91, (1.91, 1.91))],
+                [Outcome.WIN, Outcome.WIN],
+            )
+        ]
+        r = build_ev_report(settled)
+        m = overround([1.91, 1.91])
+        assert r.n_with_market_odds == 1
+        assert r.avg_exact_theoretical_return_per_unit == pytest.approx(1 / (1 + m) ** 2)
+
+    def test_bet_excluded_if_any_leg_lacks_market_odds(self) -> None:
+        # cobertura parcial (1 perna sem market_odds) -> bet inteira fora do exato
+        settled = [
+            _settled_mo(
+                [(1.91, (1.91, 1.91)), (2.0, ())],
+                [Outcome.WIN, Outcome.WIN],
+            )
+        ]
+        r = build_ev_report(settled)
+        assert r.avg_exact_theoretical_return_per_unit is None
+        assert r.n_with_market_odds == 0
+
+    def test_averages_only_over_qualifying_bets(self) -> None:
+        settled = [
+            _settled_mo([(1.91, (1.91, 1.91))], [Outcome.WIN]),  # qualifica
+            _settled([2.0, 3.0], [Outcome.WIN, Outcome.WIN]),  # nao qualifica
+        ]
+        r = build_ev_report(settled)
+        m = overround([1.91, 1.91])
+        assert r.n_with_market_odds == 1
+        assert r.avg_exact_theoretical_return_per_unit == pytest.approx(1 / (1 + m))
+
+    def test_exact_proves_negative_ev_below_one(self) -> None:
+        settled = [_settled_mo([(1.91, (1.91, 1.91))] * 3, [Outcome.WIN] * 3)]
+        r = build_ev_report(settled)
+        assert r.avg_exact_theoretical_return_per_unit is not None
+        assert r.avg_exact_theoretical_return_per_unit < 1.0
+
+    def test_avg_exact_is_mean_across_qualifying_bets(self) -> None:
+        # 2 qualificadas com overrounds DIFERENTES + 1 sem market_odds:
+        # trava a media (e1+e2)/2 E o divisor (n_with_market_odds, nao n_bets)
+        settled = [
+            _settled_mo([(1.91, (1.91, 1.91))], [Outcome.WIN]),
+            _settled_mo([(1.80, (1.80, 2.05))], [Outcome.WIN]),
+            _settled([2.0, 3.0], [Outcome.WIN, Outcome.WIN]),  # sem market_odds
+        ]
+        r = build_ev_report(settled)
+        e1 = exact_theoretical_return_per_unit([overround([1.91, 1.91])])
+        e2 = exact_theoretical_return_per_unit([overround([1.80, 2.05])])
+        assert r.n_with_market_odds == 2
+        assert r.avg_exact_theoretical_return_per_unit == pytest.approx((e1 + e2) / 2)
+
+    def test_three_way_market_flows_to_exact(self) -> None:
+        # 1X2 (overround assimetrico) chega ao caminho de agregacao exata
+        settled = [_settled_mo([(2.5, (2.5, 3.2, 2.9))], [Outcome.WIN])]
+        r = build_ev_report(settled)
+        assert r.avg_exact_theoretical_return_per_unit == pytest.approx(
+            1 / (1 + overround([2.5, 3.2, 2.9]))
+        )
+
+    def test_exact_uses_apriori_overround_ignoring_void_outcome(self) -> None:
+        # a-priori: medido na hora da aposta -> perna VOID ainda conta no overround
+        settled = [
+            _settled_mo(
+                [(1.91, (1.91, 1.91)), (1.80, (1.80, 2.05))],
+                [Outcome.WIN, Outcome.VOID],
+            )
+        ]
+        r = build_ev_report(settled)
+        expected = exact_theoretical_return_per_unit(
+            [overround([1.91, 1.91]), overround([1.80, 2.05])]
+        )
+        assert r.n_with_market_odds == 1
+        assert r.avg_exact_theoretical_return_per_unit == pytest.approx(expected)
+
+    def test_all_void_with_market_odds_still_qualifies(self) -> None:
+        settled = [_settled_mo([(1.91, (1.91, 1.91))], [Outcome.VOID])]
+        r = build_ev_report(settled)
+        assert r.n_with_market_odds == 1
+        assert r.avg_exact_theoretical_return_per_unit is not None

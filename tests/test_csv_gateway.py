@@ -21,8 +21,9 @@ def _row(
     selection: str = "s",
     event: str = "",
     placed_at: str = "2026-06-05",
+    market_odds: str | None = None,
 ) -> dict[str, str]:
-    return {
+    row = {
         "bet_id": bet_id,
         "placed_at": placed_at,
         "stake": stake,
@@ -32,6 +33,9 @@ def _row(
         "odds": odds,
         "outcome": outcome,
     }
+    if market_odds is not None:  # coluna opcional: so injeta quando o teste pedir
+        row["market_odds"] = market_odds
+    return row
 
 
 class TestLoadParsedBets:
@@ -140,3 +144,67 @@ def test_event_column_is_optional() -> None:
     del row["event"]
     parsed = load_parsed_bets([row])
     assert parsed[0].bet.legs[0].event == ""
+
+
+# --- market_odds: coluna OPCIONAL com todas as vias do mercado --------------
+
+
+class TestMarketOdds:
+    def test_absent_column_yields_empty(self) -> None:
+        # coluna ausente -> perna sem market_odds (fallback de margem assumida)
+        parsed = load_parsed_bets([_row()])
+        assert parsed[0].bet.legs[0].market_odds == ()
+
+    def test_empty_cell_yields_empty(self) -> None:
+        parsed = load_parsed_bets([_row(market_odds="")])
+        assert parsed[0].bet.legs[0].market_odds == ()
+
+    def test_parses_pipe_separated_two_way(self) -> None:
+        parsed = load_parsed_bets([_row(odds="1.8", market_odds="1.8|2.05")])
+        assert parsed[0].bet.legs[0].market_odds == pytest.approx((1.8, 2.05))
+
+    def test_parses_three_way(self) -> None:
+        parsed = load_parsed_bets([_row(odds="2.5", market_odds="2.5|3.2|2.9")])
+        assert parsed[0].bet.legs[0].market_odds == pytest.approx((2.5, 3.2, 2.9))
+
+    def test_strips_whitespace_around_values(self) -> None:
+        parsed = load_parsed_bets([_row(odds="1.8", market_odds=" 1.8 | 2.05 ")])
+        assert parsed[0].bet.legs[0].market_odds == pytest.approx((1.8, 2.05))
+
+    def test_non_numeric_market_odds_raises(self) -> None:
+        with pytest.raises(ValueError):
+            load_parsed_bets([_row(market_odds="1.8|abc")])
+
+    def test_single_value_market_odds_raises(self) -> None:
+        # 1 via -> Leg rejeita (mercado precisa de >= 2 resultados)
+        with pytest.raises(ValueError):
+            load_parsed_bets([_row(odds="1.8", market_odds="1.8")])
+
+    def test_non_finite_market_odds_raises(self) -> None:
+        with pytest.raises(ValueError):
+            load_parsed_bets([_row(odds="1.8", market_odds="1.8|inf")])
+
+    def test_market_odds_at_or_below_one_raises(self) -> None:
+        with pytest.raises(ValueError):
+            load_parsed_bets([_row(odds="1.8", market_odds="1.8|0.9")])
+
+    def test_per_leg_market_odds_are_independent(self) -> None:
+        # market_odds e por perna (linha), nao por combinada
+        rows = [
+            _row(bet_id="1", odds="1.8", market_odds="1.8|2.05"),
+            _row(bet_id="1", odds="2.5", market_odds="2.5|3.2|2.9"),
+        ]
+        legs = load_parsed_bets(rows)[0].bet.legs
+        assert legs[0].market_odds == pytest.approx((1.8, 2.05))
+        assert legs[1].market_odds == pytest.approx((2.5, 3.2, 2.9))
+
+    def test_partial_market_odds_within_same_bet(self) -> None:
+        # mesma combinada: 1 perna com market_odds, outra com celula vazia ->
+        # so a primeira populada (o report exclui a combinada toda do exato)
+        rows = [
+            _row(bet_id="1", odds="1.8", market_odds="1.8|2.05"),
+            _row(bet_id="1", odds="2.0", market_odds=""),
+        ]
+        legs = load_parsed_bets(rows)[0].bet.legs
+        assert legs[0].market_odds == pytest.approx((1.8, 2.05))
+        assert legs[1].market_odds == ()

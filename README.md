@@ -26,15 +26,21 @@ uv run parlay-ev-tracker minha-semana.csv --bankroll 100 --margin 0.05
 ### Formato do CSV (long: uma linha por perna)
 
 ```csv
-bet_id,placed_at,stake,event,market,selection,odds,outcome
-1,2026-06-01,10,Fla x Pal,corners,over 9.5,1.80,win
-1,2026-06-01,10,Fla x Pal,goals,over 2.5,1.90,lose
+bet_id,placed_at,stake,event,market,selection,odds,market_odds,outcome
+1,2026-06-01,10,Fla x Pal,corners,over 9.5,1.80,1.80|2.00,win
+1,2026-06-01,10,Fla x Pal,goals,over 2.5,1.90,1.90|1.95,lose
+2,2026-06-02,10,Cor x SPo,result,home,2.50,2.50|3.20|2.90,lose
 ```
 
 - Pernas com o mesmo `bet_id` formam uma combinada.
 - `outcome`: `win` | `lose` | `void` | `pending`.
 - `pending` = combo lançado, ainda não resolvido (fica fora do relatório até resolver).
 - `odds` decimais (> 1.0); `stake` consistente entre as pernas de um mesmo `bet_id`.
+- `market_odds` (**opcional**): as odds de **todas as vias** daquele mercado,
+  incluindo a sua, separadas por `|` (ex.: `2.50|3.20|2.90` num 1X2). Quando
+  presente em **todas** as pernas de uma combinada, o relatório calcula o EV
+  teórico **exato** (overround real da casa) além do estimado por margem
+  assumida. Coluna ausente ou célula vazia → cai no fallback de margem assumida.
 
 ## Desenvolvimento
 

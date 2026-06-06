@@ -41,6 +41,22 @@ def _parse_float(value: str, field: str) -> float:
     return result
 
 
+MARKET_ODDS_DELIM = "|"  # separador das vias em market_odds (ex: "1.80|2.05")
+
+
+def _parse_market_odds(value: str | None) -> tuple[float, ...]:
+    """Parse a coluna OPCIONAL market_odds ('o1|o2|...'). Vazio/ausente -> ().
+
+    Cada via passa pelo _parse_float (rejeita inf/nan); o Leg ainda valida
+    >= 2 vias e cada odd > 1.0. Aqui so quebramos a string e numerizamos.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        return ()
+    parts = [p.strip() for p in raw.split(MARKET_ODDS_DELIM)]
+    return tuple(_parse_float(p, "market_odds") for p in parts)
+
+
 def _parse_outcome(value: str | None) -> Outcome:
     # StrEnum: Outcome("win") -> Outcome.WIN. Normaliza caixa/espacos.
     # `value or ""` cobre celula None (linha truncada) -> ValueError, nao AttributeError.
@@ -88,6 +104,8 @@ def load_parsed_bets(rows: Iterable[Mapping[str, str]]) -> list[ParsedBet]:
                     selection=row["selection"],
                     odds=_parse_float(row["odds"], "odds"),  # Leg valida odds > 1.0
                     event=row.get("event", ""),
+                    # coluna opcional; Leg valida >= 2 vias e cada odd > 1.0
+                    market_odds=_parse_market_odds(row.get("market_odds")),
                 )
             )
             outcomes.append(_parse_outcome(row["outcome"]))

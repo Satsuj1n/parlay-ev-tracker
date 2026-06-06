@@ -36,12 +36,23 @@ def format_report(report: EvReport, n_pending: int = 0) -> str:
         f"  realizado:  R$ {report.realized_return_per_unit:.2f}",
         f"  teorico*:   R$ {report.avg_theoretical_return_per_unit:.2f}   "
         f"(margem assumida {report.assumed_leg_margin * 100:.0f}%/perna)",
+    ]
+    # Linha exata so quando ha market_odds (overround real) em alguma combinada.
+    has_exact = report.avg_exact_theoretical_return_per_unit is not None
+    if has_exact:
+        lines.append(
+            f"  exato**:    R$ {report.avg_exact_theoretical_return_per_unit:.2f}   "
+            f"(overround real, {report.n_with_market_odds}/{report.n_bets} combinadas)"
+        )
+    lines += [
         "",
         f"Prob. implicita media (casa): {report.avg_implied_win_prob * 100:.1f}%   |   "
         f"taxa de acerto real: {report.hit_rate * 100:.1f}%",
         "",
         "* EV teorico nao depende de sorte -- e a prova matematica do EV.",
     ]
+    if has_exact:
+        lines.append("** exato: margem REAL do mercado (market_odds), nao assumida.")
     if report.n_bets < MIN_SAMPLE:
         lines.append(
             f"! Amostra pequena (n={report.n_bets}): numeros realizados sao "

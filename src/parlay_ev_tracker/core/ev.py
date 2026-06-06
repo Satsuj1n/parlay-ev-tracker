@@ -66,3 +66,30 @@ def theoretical_return_per_unit(n_legs: int, leg_margin: float) -> float:
 def theoretical_ev_per_unit(n_legs: int, leg_margin: float) -> float:
     """EV liquido por R$1 (negativo quando ha margem): retorno bruto - 1."""
     return theoretical_return_per_unit(n_legs, leg_margin) - 1.0
+
+
+def exact_theoretical_return_per_unit(leg_overrounds: Sequence[float]) -> float:
+    """Retorno bruto esperado por R$1 usando a margem REAL de cada perna.
+
+    Generaliza theoretical_return_per_unit (que assume a MESMA margem em toda
+    perna). Aqui cada perna i tem seu overround real m_i, medido das odds do
+    mercado (via overround()):
+
+        EV_bruto/R$1 = 1 / produto(1 + m_i)
+
+    Mesma derivacao do caso assumido -- as odds se cancelam e sobra so a margem
+    composta -- mas agora a margem EXATA de cada mercado, sem assumir nada.
+
+    Ex.: duas pernas com overround 0.05 e 0.08 -> 1/(1.05*1.08) ~ 0.882.
+    """
+    if not leg_overrounds:
+        raise ValueError("e preciso ao menos 1 overround de perna")
+    denom = 1.0
+    for m in leg_overrounds:
+        if not isfinite(m):
+            raise ValueError(f"overround deve ser finito, recebido {m}")
+        factor = 1.0 + m
+        if factor <= 0.0:  # 1 + m <= 0 quebra a matematica (div/0 ou sinal invertido)
+            raise ValueError(f"1 + overround deve ser > 0, recebido fator {factor}")
+        denom *= factor
+    return 1.0 / denom
